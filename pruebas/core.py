@@ -44,7 +44,7 @@ class Geo:
         i=max(0,s.lb(min(max(0,v),s.total))-1); i=min(i,s.n-1); return s.sb(i)
 
 class Tracker:
-    def __init__(s,g): s.g=g; s.s=0; s.located=False; s.off=False; s.lat=0; s.cnt=0; s.tol=35; s.fixes=4; s.lastT=None
+    def __init__(s,g): s.g=g; s.s=0; s.located=False; s.off=False; s.lat=0; s.cnt=0; s.tol=35; s.fixes=4; s.lastT=None; s.goodT=0; s.cand=None
     def update(s,lat,lon,acc,heading,ms=0,t=0):
         g=s.g
         dt=max(1.0,t-s.lastT) if s.lastT is not None else 1.0
@@ -53,19 +53,25 @@ class Tracker:
         if not s.located:
             w=g.project(lat,lon,0,400,heading); gl=g.project(lat,lon,heading=heading)
             pick=w if (w and w['dist']<=s.tol) else gl
-            if pick and pick['dist']<=s.tol+15: s.s=pick['s']; s.located=True
+            if pick and pick['dist']<=s.tol+15: s.s=pick['s']; s.located=True; s.goodT=t
             return None
         adv=40+max(ms,8)*dt*2
         loc=g.project(lat,lon,s.s-60,s.s+adv,heading,100)
         if loc and loc['dist']<=s.tol+(-10 if s.off else 0):
-            s.s=max(s.s-20,loc['s']); s.cnt=0
+            s.s=max(s.s-20,loc['s']); s.cnt=0; s.cand=None; s.goodT=t
             if s.off: s.off=False; return 'back'
             return None
-        gg=g.project(lat,lon,s.s-100,heading=heading,maxhd=60)
+        reach=s.s+60+max(ms,10)*max(1,t-s.goodT)*1.5
+        lost=s.off and t-s.goodT>45 and heading is not None
+        gg=g.project(lat,lon,heading=heading,maxhd=45) if lost else g.project(lat,lon,s.s-100,reach,heading,60)
         if gg and gg['dist']<=25:
-            s.s=gg['s']; s.cnt=0
-            if s.off: s.off=False; return 'back'
-            return None
+            ok=s.cand is not None and abs(gg['s']-(s.cand+max(ms,0)*dt))<40
+            s.cand=gg['s']
+            if ok:
+                s.s=gg['s']; s.cnt=0; s.cand=None; s.goodT=t
+                if s.off: s.off=False; return 'back'
+                return None
+        else: s.cand=None
         s.cnt+=1
         if not s.off and s.cnt>=s.fixes: s.off=True; return 'off'
         return None

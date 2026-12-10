@@ -1,5 +1,17 @@
 # A2 Las Palmas — app de prácticas de circulación (iPhone)
 
+> **Dos versiones con la misma lógica:**
+> - **Web** (carpeta `docs/`): se abre desde un enlace y se añade a la pantalla de inicio. Sin PC y sin caducidad.
+>   **Requiere la pantalla encendida** (una web no funciona con el iPhone bloqueado). iOS 18.4 o posterior.
+> - **App nativa** (carpeta `A2LasPalmas/`): funciona con el iPhone bloqueado; se instala con Sideloadly y caduca cada 7 días.
+>
+> ### Publicar la web (una vez)
+> 1. Repositorio en **público**: Settings → General → Danger Zone → Change visibility → Public.
+> 2. Settings → **Pages** → Source: *Deploy from a branch* → Branch: `main`, carpeta `/docs` → Save.
+> 3. En 1–2 minutos estará en `https://mmorales1982-jpg.github.io/A2LasPalmas/`.
+> 4. Ábrela en **Safari** del iPhone → Compartir → **Añadir a pantalla de inicio**.
+> 5. Ajustes → Pantalla y brillo → Bloqueo automático → **Nunca** mientras practiques.
+
 App nativa iOS (SwiftUI, iOS 17+) para practicar la prueba de circulación del permiso A2
 en Las Palmas de Gran Canaria. Da las indicaciones **por voz** (salen por el intercomunicador
 Bluetooth del casco), sigue la ruta por GPS **con el iPhone bloqueado** y evalúa los
@@ -60,6 +72,7 @@ marcando *Location updates* y *Audio, AirPlay and Picture in Picture*, y en Info
   no sabe si había tráfico al que ceder.
 - **Velocidad**: solo donde OpenStreetMap tiene `maxspeed`; si no, no evalúa (no inventa).
 - **Señales**: OpenStreetMap puede tener señales que faltan, sobran o están mal situadas.
+- Reenganche tras salirte de la ruta: probado en 226 desvíos simulados; 97 % recolocado < 100 m tras volver, peor caso ~1,2 km.
 - Pruebas de la lógica (simulación con 120 recorridos y ruido GPS ~5–6 m): 960/960 evaluaciones
   correctas, 0 falsas salidas de ruta. Con GPS malo (±10 m): 98 % (fallos al distinguir 1 vs 2
   paradas). Es una simulación: valídala en la calle contra lo que observe tu profesor.

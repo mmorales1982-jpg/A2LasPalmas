@@ -9,6 +9,8 @@ final class RouteTracker {
     private(set) var lateral: Double = 0
     private var offCount = 0
     private var lastTime: Date?
+    private var goodTime: Date = .distantPast
+    private var candidateS: Double?
 
     /// Distancia lateral máxima para considerarse en ruta (m). Error GPS típico en ciudad: 5–15 m.
     var onRouteTolerance: Double = 35
@@ -35,7 +37,7 @@ final class RouteTracker {
             let global = geo.project(p, heading: heading)
             let pick = (window != nil && window!.dist <= onRouteTolerance) ? window : global
             if let r = pick, r.dist <= onRouteTolerance + 15 {
-                s = r.s; lateral = r.dist; located = true
+                s = r.s; lateral = r.dist; located = true; goodTime = time
             }
             return .none
         }
@@ -46,17 +48,27 @@ final class RouteTracker {
         if let r = local, r.dist <= onRouteTolerance + (offRoute ? -10 : 0) {
             s = max(s - 20, r.s)   // no retroceder más de 20 m por ruido
             lateral = r.dist
-            offCount = 0
+            offCount = 0; candidateS = nil; goodTime = time
             if offRoute { offRoute = false; return .backOnRoute }
             return .none
         }
 
-        // Si está fuera, intentar reincorporación en cualquier punto posterior con rumbo compatible.
-        if let g = geo.project(p, sMin: s - 100, heading: heading, maxHeadingDiff: 60), g.dist <= 25 {
-            s = g.s; lateral = g.dist; offCount = 0
-            if offRoute { offRoute = false; return .backOnRoute }
-            return .none
-        }
+        // Reenganche: solo hasta donde ha podido llegar desde el último fijo bueno, confirmado con 2 fijos
+        // seguidos. Si lleva > 45 s perdido, busca en toda la ruta (rumbo compatible).
+        let sinceGood = max(1, time.timeIntervalSince(goodTime))
+        let reach = s + 60 + max(speedMS, 10) * sinceGood * 1.5
+        let lost = offRoute && sinceGood > 45 && heading != nil
+        let cand = lost ? geo.project(p, heading: heading, maxHeadingDiff: 45)
+                        : geo.project(p, sMin: s - 100, sMax: reach, heading: heading, maxHeadingDiff: 60)
+        if let g = cand, g.dist <= 25 {
+            let confirmed = candidateS.map { abs(g.s - ($0 + max(speedMS, 0) * dt)) < 40 } ?? false
+            candidateS = g.s
+            if confirmed {
+                s = g.s; lateral = g.dist; offCount = 0; candidateS = nil; goodTime = time
+                if offRoute { offRoute = false; return .backOnRoute }
+                return .none
+            }
+        } else { candidateS = nil }
 
         lateral = local?.dist ?? 999
         offCount += 1

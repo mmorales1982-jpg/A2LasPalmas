@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="A2 Las Palmas">
+<meta name="theme-color" content="#14203c">
+<title>Prácticas A2 Las Palmas</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section id="home" class="view on">
+  <h1>Prácticas A2 · Las Palmas</h1>
+  <div id="installHint" class="card" style="display:none">
+    <b>Instálala:</b> pulsa <b>Compartir</b> ⬆︎ → <b>Añadir a pantalla de inicio</b>. Y en Ajustes › Pantalla y brillo › Bloqueo automático → <b>Nunca</b> mientras practiques.
+  </div>
+  <h2>Rutas</h2>
+  <div id="routeList"></div>
+  <h2>Historial</h2>
+  <div id="history"></div>
+  <h2>Cómo funciona y límites</h2>
+  <div class="card note">
+    <p>• Indicaciones por voz (salen por el intercomunicador si está conectado por Bluetooth).</p>
+    <p>• <b>La pantalla debe ir encendida</b>: una web no puede funcionar con el iPhone bloqueado. La app pide al iPhone que no apague la pantalla (iOS 18.4+); pon además Bloqueo automático en "Nunca".</p>
+    <p>• STOP: cuenta las detenciones (velocidad GPS &lt; 1,5 km/h durante ≥ 1 s) entre 40 m antes y 20 m después de la señal. No sabe si la rueda está en la línea (error GPS 5–15 m).</p>
+    <p>• Ceda el paso: velocidad mínima al llegar (≤ 15 km/h bien, ≤ 25 mejorable). Umbrales pedagógicos, no oficiales. No sabe si había tráfico.</p>
+    <p>• Señales y límites de velocidad: OpenStreetMap. Pueden faltar o sobrar: revísalas en el mapa de cada ruta.</p>
+    <p>• Rutas: OSRM sobre datos © OpenStreetMap contributors (ODbL). Orientativo; no sustituye a tu profesor ni al examinador. No manipules el móvil en marcha.</p>
+  </div>
+</section>
+
+<section id="route" class="view">
+  <button class="back" data-go="home">‹ Rutas</button>
+  <h1 id="rTitle"></h1>
+  <div class="note" id="rSub"></div>
+  <div id="rMap" class="map"></div>
+  <label class="tg"><span>✋ Añadir señal tocando el mapa</span><input type="checkbox" id="addMode"></label>
+  <div class="note">Rojo = se evaluará en esta ruta · Atenuada = cercana pero descartada (otra calle/sentido) u ocultada.</div>
+  <h2>Señales en la ruta</h2>
+  <div id="osmStatus" class="note"></div>
+  <div id="signCount" class="card"></div>
+  <div id="signList"></div>
+  <div class="row">
+    <button id="btnRefresh">↻ Actualizar OSM</button>
+    <button id="btnExport">⬆︎ Exportar</button>
+    <button id="btnImport">⬇︎ Importar</button>
+  </div>
+  <input type="file" id="fileImport" accept="application/json,.json" style="display:none">
+  <h2>Practicar</h2>
+  <label class="tg"><span>Avisar de las señales antes de llegar</span><input type="checkbox" id="preWarn" checked></label>
+  <button class="pri" id="btnStart">▶︎ Empezar práctica con GPS</button>
+  <div class="row" style="margin-top:8px">
+    <button id="btnSim">Simular ruta</button>
+    <select id="simSpeed" style="flex:.5;font-size:16px;padding:10px;border-radius:12px"><option value="1">x1</option><option value="4" selected>x4</option><option value="10">x10</option></select>
+  </div>
+</section>
+
+<section id="drive" class="view">
+  <div class="offroute" id="offBanner">⚠️ FUERA DE RUTA</div>
+  <div class="instr">
+    <div class="txt" id="dInstr">—</div>
+    <div class="row" style="align-items:flex-end">
+      <div class="dist" id="dDist"></div>
+      <div><div class="speed" id="dSpeed">0</div><div class="lim" id="dLim"></div></div>
+    </div>
+    <div class="bar"><div id="dBar"></div></div>
+    <div class="row note" style="margin-top:6px"><span id="dTime">00:00</span><span id="dAcc" style="text-align:right"></span></div>
+  </div>
+  <div id="dMap" class="map" style="height:230px;border-radius:0;margin:0"></div>
+  <div class="feed" id="dFeed"></div>
+  <div style="padding:12px"><button class="danger" id="btnStop">Terminar práctica</button></div>
+</section>
+
+<section id="results" class="view">
+  <button class="back" data-go="home">‹ Inicio</button>
+  <h1>Resultados</h1>
+  <div class="note" id="resSub"></div>
+  <div id="resMap" class="map" style="height:260px"></div>
+  <div class="kpi" id="resKpi"></div>
+  <h2>Señales</h2>
+  <div id="resSigns"></div>
+  <div id="resSpeed"></div>
+  <button id="btnGpx" style="width:100%;margin-top:12px">⬆︎ Exportar traza GPX</button>
+  <p class="note">Evaluación orientativa basada en GPS.</p>
+</section>
+
+<div class="modal" id="modal"><div class="box">
+  <div id="modalText" style="margin-bottom:8px"></div>
+  <div id="modalBtns"></div>
+</div></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

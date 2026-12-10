@@ -1,0 +1,320 @@
+/* Prácticas A2 Las Palmas — interfaz web. Lógica en core.js (probada en pruebas/test_web.js). */
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const LS = {
+  get: (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn(e); } }
+};
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtTime = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', ATTR = '© OpenStreetMap contributors';
+
+let ROUTES = [], route = null, geo = null, osm = null;
+let userSigns = LS.get('userSigns', []), hidden = new Set(LS.get('hidden', []));
+const saveSigns = () => { LS.set('userSigns', userSigns); LS.set('hidden', [...hidden]); };
+
+// ---------- Navegación ----------
+function show(v) { document.querySelectorAll('.view').forEach(e => e.classList.toggle('on', e.id === v)); window.scrollTo(0, 0); }
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { show(b.dataset.go); if (b.dataset.go === 'home') renderHome(); });
+
+function modal(text, buttons) {
+  return new Promise(res => {
+    $('modalText').innerHTML = text; const box = $('modalBtns'); box.innerHTML = '';
+    buttons.forEach(([label, val, cls]) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { $('modal').classList.remove('on'); res(val); }; box.appendChild(b); });
+    $('modal').classList.add('on');
+  });
+}
+
+// ---------- Voz ----------
+const Voice = {
+  voice: null,
+  init() {
+    const pick = () => { const vs = speechSynthesis.getVoices(); this.voice = vs.find(v => v.lang === 'es-ES') || vs.find(v => v.lang && v.lang.startsWith('es')) || null; };
+    pick(); if ('onvoiceschanged' in speechSynthesis) speechSynthesis.onvoiceschanged = pick;
+  },
+  say(text, important = false) {
+    if (!('speechSynthesis' in window) || !text) return;
+    if (important) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; if (this.voice) u.voice = this.voice; u.rate = 1.05;
+    speechSynthesis.speak(u);
+  }
+};
+Voice.init();
+
+// ---------- Pantalla encendida ----------
+const Wake = {
+  lock: null,
+  async on() { try { if ('wakeLock' in navigator) { this.lock = await navigator.wakeLock.request('screen'); } } catch (e) { console.warn('wakeLock', e); } },
+  off() { try { this.lock && this.lock.release(); } catch {} this.lock = null; }
+};
+
+// ---------- Inicio ----------
+function renderHome() {
+  const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  $('installHint').style.display = standalone ? 'none' : 'block';
+  $('routeList').innerHTML = ROUTES.map(r => `<div class="card link" data-r="${r.id}"><b>${esc(r.id)} · ${esc(r.name)}</b><div class="sub">${(r.distance / 1000).toFixed(1)} km · ≈ ${Math.round(r.durationMin)} min (estimación OSRM)</div></div>`).join('');
+  document.querySelectorAll('[data-r]').forEach(e => e.onclick = () => openRoute(e.dataset.r));
+  const reps = LS.get('reports', []);
+  $('history').innerHTML = reps.length ? reps.map((r, i) => {
+    const ok = r.signResults.filter(x => x.verdict === 'ok').length, bad = r.signResults.filter(x => x.verdict === 'bad').length;
+    return `<div class="card link" data-h="${i}"><b>${esc(r.routeId)}</b> ${new Date(r.start).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })}${r.simulated ? ' · simulada' : ''}<div class="sub">✅ ${ok} · ❌ ${bad} · velocidad ${r.speedEvents.length} · fuera de ruta ${r.offRouteCount}</div></div>`;
+  }).join('') : '<div class="note">Aún no hay prácticas.</div>';
+  document.querySelectorAll('[data-h]').forEach(e => e.onclick = () => showResults(LS.get('reports', [])[+e.dataset.h]));
+}
+
+// ---------- Ruta ----------
+let rMap, rLayer;
+function signIcon(kind, dim) {
+  return L.divIcon({ className: '', iconSize: [28, 28], iconAnchor: [14, 14],
+    html: `<div class="${kind === 'stop' ? 'badge-stop' : 'badge-gw'}${dim ? ' dim' : ''}">${kind === 'stop' ? 'STOP' : ''}</div>` });
+}
+function allSigns() { return (osm ? osm.signs : []).concat(userSigns); }
+function routeSigns() { return geo ? A2.matchSigns(allSigns(), hidden, geo) : []; }
+
+async function openRoute(id) {
+  route = ROUTES.find(r => r.id === id); geo = new A2.Geo(route); osm = LS.get('osm_' + id, null);
+  $('rTitle').textContent = route.id + ' · ' + route.name;
+  $('rSub').textContent = `${(route.distance / 1000).toFixed(1)} km · ≈ ${Math.round(route.durationMin)} min`;
+  $('preWarn').checked = LS.get('preWarn', true);
+  show('route');
+  if (!rMap) {
+    rMap = L.map('rMap', { zoomControl: true }); L.tileLayer(TILE, { maxZoom: 19, attribution: ATTR }).addTo(rMap);
+    rLayer = L.layerGroup().addTo(rMap);
+    rMap.on('click', onMapClick);
+  }
+  setTimeout(() => { rMap.invalidateSize(); rMap.fitBounds(L.latLngBounds(route.coords)); }, 50);
+  renderRoute();
+  if (!osm) await loadOSM(false);
+}
+
+function renderRoute() {
+  rLayer.clearLayers();
+  L.polyline(route.coords, { color: '#3b82f6', weight: 5 }).addTo(rLayer);
+  L.circleMarker(route.coords[0], { radius: 8, color: '#fff', fillColor: '#22c55e', fillOpacity: 1 }).bindTooltip('Salida').addTo(rLayer);
+  const rs = routeSigns(), used = new Set(rs.map(r => r.sign.id));
+  allSigns().forEach(s => {
+    if (used.has(s.id)) return;
+    if (!geo.passes(s.lat, s.lon, 25).length) return;
+    L.marker([s.lat, s.lon], { icon: signIcon(s.kind, true) }).addTo(rLayer);
+  });
+  rs.forEach(r => L.marker([r.sign.lat, r.sign.lon], { icon: signIcon(r.kind, false) }).addTo(rLayer));
+  const st = rs.filter(r => r.kind === 'stop').length, gw = rs.length - st;
+  $('signCount').innerHTML = `<b>${st} STOP · ${gw} Ceda el paso</b> se evaluarán en esta ruta`;
+  $('osmStatus').textContent = osm ? `OpenStreetMap: ${osm.signs.length} señales en la zona · ${osm.speedSegments.length} tramos con límite · descargado ${new Date(osm.at).toLocaleString('es-ES')}` : 'Sin datos de OpenStreetMap todavía.';
+  $('signList').innerHTML = rs.map((r, i) => `<div class="card sign"><div class="${r.kind === 'stop' ? 'badge-stop' : 'badge-gw'}">${r.kind === 'stop' ? 'STOP' : ''}</div>
+    <div style="flex:1" data-z="${i}">${A2.LABEL[r.kind]} · km ${(r.s / 1000).toFixed(2)}<div class="sub">${r.sign.origin === 'user' ? 'Añadida por ti' : 'OSM ' + esc(r.sign.id.slice(4))}</div></div>
+    <button class="small" data-x="${esc(r.sign.id)}">${r.sign.origin === 'user' ? 'Borrar' : 'Ocultar'}</button></div>`).join('')
+    + (hidden.size ? `<div class="card note">Ocultadas: ${hidden.size} <button class="small" id="btnUnhide">Restaurar todas</button></div>` : '');
+  document.querySelectorAll('[data-z]').forEach(e => e.onclick = () => { const r = rs[+e.dataset.z]; rMap.setView([r.sign.lat, r.sign.lon], 18); window.scrollTo(0, 0); });
+  document.querySelectorAll('[data-x]').forEach(b => b.onclick = () => {
+    const id = b.dataset.x;
+    if (id.startsWith('user:')) userSigns = userSigns.filter(s => s.id !== id); else hidden.add(id);
+    saveSigns(); renderRoute();
+  });
+  if ($('btnUnhide')) $('btnUnhide').onclick = () => { hidden.clear(); saveSigns(); renderRoute(); };
+}
+
+async function onMapClick(e) {
+  if (!$('addMode').checked) return;
+  const k = await modal('¿Qué señal hay aquí?<div class="note">Se aplicará en el sentido de circulación de la ruta en ese punto.</div>',
+    [['STOP', 'stop', 'pri'], ['Ceda el paso', 'giveWay', 'pri'], ['Cancelar', null]]);
+  if (!k) return;
+  const p = geo.project(e.latlng.lat, e.latlng.lng);
+  userSigns.push({ id: 'user:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind: k, lat: e.latlng.lat, lon: e.latlng.lng, origin: 'user', appliesBearing: p && p.dist <= 30 ? p.bearing : null });
+  saveSigns(); renderRoute();
+}
+
+async function loadOSM(force) {
+  $('osmStatus').textContent = 'Descargando señales y límites de OpenStreetMap…';
+  try {
+    const body = 'data=' + encodeURIComponent(A2.overpassQuery(route));
+    const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    if (!r.ok) throw new Error('Overpass respondió ' + r.status + (r.status === 429 || r.status === 504 ? ' (saturado; prueba en unos minutos)' : ''));
+    const parsed = A2.parseOverpass(await r.json(), geo);
+    osm = { signs: parsed.signs, speedSegments: parsed.speedSegments, at: Date.now() };
+    LS.set('osm_' + route.id, osm);
+  } catch (e) {
+    $('osmStatus').textContent = 'No se pudo descargar de OpenStreetMap: ' + e.message + (osm ? ' (se usan los datos guardados)' : '. Puedes añadir las señales a mano.');
+    if (!osm) return;
+  }
+  renderRoute();
+}
+$('btnRefresh').onclick = () => loadOSM(true);
+$('btnExport').onclick = () => download('mis_senales.json', JSON.stringify({ signs: userSigns, hidden: [...hidden] }, null, 1), 'application/json');
+$('btnImport').onclick = () => $('fileImport').click();
+$('fileImport').onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  try { const m = JSON.parse(await f.text()); const ex = new Set(userSigns.map(s => s.id)); userSigns = userSigns.concat((m.signs || []).filter(s => !ex.has(s.id))); (m.hidden || []).forEach(h => hidden.add(h)); saveSigns(); renderRoute(); }
+  catch (e) { alert('No se pudo importar: ' + e.message); }
+  ev.target.value = '';
+};
+$('preWarn').onchange = e => LS.set('preWarn', e.target.checked);
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+// ---------- Práctica ----------
+let S = null, dMap, dLayer, dDot, watchId = null, simTimer = null;
+
+function startPractice(simulate) {
+  const signs = routeSigns();
+  S = {
+    tracker: new A2.Tracker(geo), announcer: new A2.Announcer(route.steps),
+    evaluator: new A2.Evaluator(signs, { preWarn: $('preWarn').checked }),
+    speed: new A2.SpeedChecker(osm ? osm.speedSegments : []),
+    t0: null, lastFix: null, announced25: false, gapPending: false, hiddenAt: null,
+    report: { routeId: route.id, routeName: route.name, start: Date.now(), end: Date.now(), distanceDone: 0, signResults: [], speedEvents: [], offRouteCount: 0, gaps: 0, simulated: simulate, track: [] }
+  };
+  show('drive');
+  if (!dMap) { dMap = L.map('dMap', { zoomControl: false, attributionControl: false }); L.tileLayer(TILE, { maxZoom: 19 }).addTo(dMap); dLayer = L.layerGroup().addTo(dMap); }
+  dLayer.clearLayers();
+  L.polyline(route.coords, { color: '#3b82f6', weight: 6 }).addTo(dLayer);
+  dDot = L.circleMarker(route.coords[0], { radius: 9, color: '#fff', weight: 3, fillColor: '#f97316', fillOpacity: 1 }).addTo(dLayer);
+  setTimeout(() => { dMap.invalidateSize(); dMap.setView(route.coords[0], 17); }, 50);
+  $('dFeed').innerHTML = ''; $('offBanner').style.display = 'none';
+  $('dInstr').textContent = route.steps[0].text;
+  // La primera locución debe ir dentro del toque del usuario (requisito de iOS).
+  Voice.say(`Empezamos. ${route.name}. Señales: ${signs.filter(s => s.kind === 'stop').length} STOP y ${signs.filter(s => s.kind !== 'stop').length} ceda el paso. ${route.steps[0].text}`, true);
+  Wake.on();
+  if (simulate) startSim(signs, +$('simSpeed').value);
+  else {
+    if (!('geolocation' in navigator)) { alert('Este navegador no ofrece GPS.'); return; }
+    watchId = navigator.geolocation.watchPosition(onPos, err => feed('GPS: ' + err.message, 'bad'), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  }
+}
+
+function onPos(pos) {
+  const c = pos.coords, t = pos.timestamp / 1000;
+  let kmh;
+  if (c.speed != null && c.speed >= 0) kmh = c.speed * 3.6;
+  else if (S.lastFix) { const dt = t - S.lastFix.t; kmh = dt > 0 ? A2.haversine(S.lastFix, { lat: c.latitude, lon: c.longitude }) / dt * 3.6 : 0; }
+  else kmh = 0;
+  const heading = (c.heading != null && !isNaN(c.heading) && kmh > 8) ? c.heading : null;
+  processFix(c.latitude, c.longitude, kmh, heading, c.accuracy || 30, t);
+}
+
+function processFix(lat, lon, kmh, heading, acc, t) {
+  if (!S) return;
+  if (S.t0 == null) S.t0 = t;
+  // Hueco: pantalla apagada o GPS sin datos > 8 s → no se evalúan las señales afectadas.
+  const gap = S.gapPending || (S.lastFix && t - S.lastFix.t > 8);
+  if (gap && S.lastFix) { S.report.gaps++; say('Seguimiento reanudado. Se ha perdido un tramo: no dejes que la pantalla se apague.', true); }
+  S.gapPending = false;
+  S.lastFix = { lat, lon, t };
+  const r = S.report;
+  r.track.push([+lat.toFixed(6), +lon.toFixed(6), Math.round(kmh * 10) / 10, Math.round(t)]);
+  dDot.setLatLng([lat, lon]); dMap.panTo([lat, lon], { animate: false });
+  $('dSpeed').textContent = Math.round(kmh);
+  $('dAcc').textContent = `GPS ±${Math.round(acc)} m`; $('dAcc').className = acc > 20 ? 'v-bad' : '';
+  $('dTime').textContent = fmtTime(t - S.t0);
+
+  const e = S.tracker.update(lat, lon, acc, heading, kmh / 3.6, t);
+  if (e === 'off') { r.offRouteCount++; $('offBanner').style.display = 'block'; say('Te has salido de la ruta. Vuelve al recorrido cuando sea seguro.', true); }
+  if (e === 'back') { $('offBanner').style.display = 'none'; say('De nuevo en la ruta.'); }
+  if (!S.tracker.located) { $('dInstr').textContent = 'Dirígete al inicio de la ruta'; return; }
+  const s = S.tracker.s, off = S.tracker.off;
+  r.distanceDone = s;
+  $('dBar').style.width = (100 * s / geo.total).toFixed(1) + '%';
+  if (!off) { const a = S.announcer.update(s, kmh / 3.6); if (a) say(a); }
+  const nx = S.announcer.next(s);
+  if (nx) { $('dInstr').textContent = nx.step.text; $('dDist').textContent = Math.max(0, Math.round(nx.step.s - s)) + ' m'; }
+  for (const ev of S.evaluator.update(s, kmh, t, !off, gap)) {
+    if (ev.type === 'warn') say(ev.text);
+    else { r.signResults.push(ev.result); feed(ev.result.message, ev.result.verdict); say(ev.result.message, ev.result.verdict === 'bad'); }
+  }
+  const lim = S.speed.limit(s); $('dLim').textContent = lim ? `Límite OSM: ${lim}` : 'Límite: sin dato OSM';
+  const se = S.speed.update(s, kmh, t);
+  if (se) { r.speedEvents.push(se); feed(se.message, 'bad'); say(se.message, true); }
+  if (!S.announced25 && t - S.t0 >= 25 * 60) { S.announced25 = true; say('Han pasado veinticinco minutos de práctica.'); }
+  if (S.tracker.finished) finish();
+}
+
+function say(t, imp) { Voice.say(t, imp); }
+function feed(text, v) { const d = document.createElement('div'); d.className = 'v-' + (v || 'ok'); d.textContent = text; $('dFeed').prepend(d); while ($('dFeed').children.length > 8) $('dFeed').lastChild.remove(); }
+
+document.addEventListener('visibilitychange', () => {
+  if (!S) return;
+  if (document.visibilityState === 'hidden') S.hiddenAt = Date.now();
+  else { if (S.hiddenAt) S.gapPending = true; S.hiddenAt = null; Wake.on(); }
+});
+
+function stopSources() {
+  if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  if (simTimer) { clearInterval(simTimer); simTimer = null; }
+  Wake.off();
+}
+function finish() {
+  if (!S) return;
+  stopSources();
+  const r = S.report; r.end = Date.now(); S = null;
+  const ok = r.signResults.filter(x => x.verdict === 'ok').length, bad = r.signResults.filter(x => x.verdict === 'bad').length;
+  Voice.say(`Práctica terminada. Señales correctas: ${ok}. Con error: ${bad}. Excesos de velocidad: ${r.speedEvents.length}. Salidas de ruta: ${r.offRouteCount}.`);
+  const reps = LS.get('reports', []); reps.unshift(r); while (reps.length > 15) reps.pop();
+  LS.set('reports', reps);
+  showResults(r);
+}
+$('btnStart').onclick = () => startPractice(false);
+$('btnSim').onclick = () => startPractice(true);
+$('btnStop').onclick = async () => { if (await modal('¿Terminar la práctica?', [['Terminar y ver resultados', true, 'danger'], ['Seguir', false]])) finish(); };
+
+// ---------- Simulador (para probar en casa) ----------
+function startSim(signs, factor) {
+  let s = 0, v = 0, clock = Date.now() / 1000, hold = null, stopCount = 0; const handled = new Set();
+  simTimer = setInterval(() => {
+    clock += 1; let target = 9;
+    const nx = signs.find(r => r.s > s - 5 && !handled.has(r.id));
+    if (nx) {
+      const d = nx.s - s;
+      if (nx.kind === 'stop') {
+        const rolling = stopCount % 3 === 2;   // error intencionado: uno de cada tres STOP sin parar
+        if (d < 40) target = rolling ? 2.5 : Math.min(target, Math.sqrt(Math.max(0, 4 * (d - 2))));
+        if (!rolling && d <= 3) { if (hold == null) hold = clock + 3; if (clock < hold) { target = 0; v = 0; } else { handled.add(nx.id); hold = null; stopCount++; } }
+        if (rolling && d < 0.5) { handled.add(nx.id); stopCount++; }
+      } else { if (d < 35) target = 3.3; if (d < 0.5) handled.add(nx.id); }
+    }
+    if (!(hold != null && target === 0)) v = target > v ? Math.min(target, v + 1.5) : Math.max(target, v - 2.5);
+    s += v;
+    const p = geo.point(s);
+    processFix(p.lat + (Math.random() - .5) * 4 / 111132, p.lon + (Math.random() - .5) * 4 / 98000, v * 3.6, v * 3.6 > 8 ? geo.bearing(s) : null, 5, clock);
+    if (s >= geo.total && S) finish();
+  }, 1000 / factor);
+}
+
+// ---------- Resultados ----------
+let resMap, resLayer, lastReport = null;
+function showResults(r) {
+  lastReport = r; show('results');
+  const dur = r.track.length > 1 ? r.track[r.track.length - 1][3] - r.track[0][3] : 0;
+  $('resSub').textContent = `${r.routeId} · ${r.routeName} · ${new Date(r.start).toLocaleString('es-ES')}${r.simulated ? ' · simulada' : ''}`;
+  const cnt = v => r.signResults.filter(x => x.verdict === v).length;
+  $('resKpi').innerHTML = `<div><b>${fmtTime(dur)}</b>Duración</div><div><b>${(r.distanceDone / 1000).toFixed(1)} km</b>En ruta</div>
+    <div><b class="v-ok">${cnt('ok')}</b>Señales bien</div><div><b class="v-warn">${cnt('warn')}</b>Mejorables</div>
+    <div><b class="v-bad">${cnt('bad')}</b>Con error</div><div><b class="v-unknown">${cnt('unknown')}</b>No evaluadas</div>
+    <div><b>${r.speedEvents.length}</b>Excesos velocidad</div><div><b>${r.offRouteCount}</b>Salidas de ruta</div>`;
+  const ic = { ok: '✅', warn: '⚠️', bad: '❌', unknown: '❔' };
+  $('resSigns').innerHTML = r.signResults.length ? r.signResults.map(x => `<div class="card"><span class="v-${x.verdict}">${ic[x.verdict]}</span> ${esc(x.message)}<div class="sub">km ${(x.s / 1000).toFixed(2)} · detenciones ${x.stops} · mínima ${x.minKmh >= 0 ? Math.round(x.minKmh) : '–'} km/h</div></div>`).join('') : '<div class="note">Ninguna señal evaluada.</div>';
+  $('resSpeed').innerHTML = r.speedEvents.length ? '<h2>Velocidad</h2>' + r.speedEvents.map(x => `<div class="card v-bad">${esc(x.message)}</div>`).join('') : '';
+  if (!resMap) { resMap = L.map('resMap'); L.tileLayer(TILE, { maxZoom: 19, attribution: ATTR }).addTo(resMap); resLayer = L.layerGroup().addTo(resMap); }
+  resLayer.clearLayers();
+  const pts = r.track.map(p => [p[0], p[1]]);
+  setTimeout(() => {
+    resMap.invalidateSize();
+    if (pts.length > 1) { L.polyline(pts, { color: '#a855f7', weight: 4 }).addTo(resLayer); resMap.fitBounds(L.latLngBounds(pts)); }
+    const col = { ok: '#22c55e', warn: '#f59e0b', bad: '#ef4444', unknown: '#9aa6c0' };
+    r.signResults.forEach(x => L.circleMarker([x.lat, x.lon], { radius: 8, color: '#fff', fillColor: col[x.verdict], fillOpacity: 1 }).bindPopup(esc(x.message)).addTo(resLayer));
+  }, 50);
+}
+$('btnGpx').onclick = () => {
+  const r = lastReport; if (!r) return;
+  let g = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="A2 Las Palmas" xmlns="http://www.topografix.com/GPX/1/1">\n';
+  r.signResults.forEach(x => g += `<wpt lat="${x.lat}" lon="${x.lon}"><name>${A2.LABEL[x.kind]} ${x.verdict}</name><desc>${esc(x.message)}</desc></wpt>\n`);
+  g += `<trk><name>${esc(r.routeName)}</name><trkseg>\n` + r.track.map(p => `<trkpt lat="${p[0]}" lon="${p[1]}"><time>${new Date(p[3] * 1000).toISOString()}</time></trkpt>`).join('\n') + '\n</trkseg></trk></gpx>\n';
+  download(`practica_${r.routeId}.gpx`, g, 'application/gpx+xml');
+};
+
+// ---------- Arranque ----------
+fetch('routes.json').then(r => r.json()).then(d => { ROUTES = d.routes; renderHome(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
