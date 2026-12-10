@@ -1,0 +1,31 @@
+name: A2LasPalmas
+options:
+  bundleIdPrefix: com.tunombre
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  A2LasPalmas:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: A2LasPalmas
+    info:
+      path: A2LasPalmas/Info.plist
+      properties:
+        CFBundleDisplayName: "A2 Las Palmas"
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIBackgroundModes: [location, audio]
+        NSLocationWhenInUseUsageDescription: "La app usa el GPS para seguir tu ruta de práctica, darte las indicaciones y evaluar STOP y Ceda el paso, también con el iPhone bloqueado."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "La app usa el GPS para seguir tu ruta de práctica con el iPhone bloqueado."
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tunombre.a2laspalmas
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
