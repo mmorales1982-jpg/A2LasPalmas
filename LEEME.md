@@ -93,3 +93,11 @@ de intercomunicador en el casco durante las clases.
 5. En el iPhone: Ajustes › General › VPN y gestión de dispositivos → confiar en tu Apple ID;
    y activa el *Modo desarrollador* (Ajustes › Privacidad y seguridad).
 6. Con Apple ID gratuito la app **caduca a los 7 días**: repite el paso 4 (máx. 3 apps así).
+
+## Señales de Mapillary (web)
+
+`docs/mapillary.json` contiene 123 detecciones automáticas de Mapillary (STOP, Ceda el paso y límites de velocidad) en la zona, descargadas una vez con la API v4. No se guarda ningún token en el repositorio.
+
+- STOP y Ceda de Mapillary se evalúan solo si están a ≤15 m de la ruta y su orientación indica que miran hacia el tráfico de la ruta. Muchas fotos son de 2018: la app las marca como «antigua, compruébala».
+- Los límites de velocidad de Mapillary solo se anuncian por voz al pasar; la evaluación de exceso de velocidad sigue usando OpenStreetMap.
+- Cobertura real en las rutas (comprobada): R1 0 STOP / 1 Ceda, R2 0 / 0, R3 2 / 3, R4 0 / 3. Recomendación: revisa el mapa de cada ruta y añade a mano las señales que falten en un recorrido de reconocimiento.

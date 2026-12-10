@@ -217,6 +217,8 @@
   // Qué señales afectan a la ruta (criterios documentados en SignMatcher.swift).
   function signApplies(sign, pass, ints) {
     if (sign.origin === 'user') return sign.appliesBearing == null ? true : angleDiff(sign.appliesBearing, pass.bearing) <= 60;
+    // Mapillary: "aligned" = hacia dónde mira la señal. Debe mirar hacia quien llega (≥120° respecto al rumbo).
+    if (sign.origin === 'mapillary' && angleDiff(sign.aligned, pass.bearing) < 120) return false;
     let tw = null;
     if (sign.wayBearings && sign.wayBearings.length) {
       let al = false;
@@ -239,13 +241,29 @@
     const ints = geo.route.intersections.slice().sort((a, b) => a - b), out = [];
     for (const sign of signs) {
       if (hidden.has(sign.id)) continue;
-      const maxD = sign.origin === 'user' ? 18 : 12;
-      for (const p of geo.passes(sign.lat, sign.lon, maxD)) if (signApplies(sign, p, ints)) out.push({ sign, kind: sign.kind, s: p.s, lateral: p.dist, id: sign.id + '@' + Math.round(p.s) });
+      if (sign.kind !== 'stop' && sign.kind !== 'giveWay') continue;
+      const maxD = sign.origin === 'user' ? 18 : sign.origin === 'mapillary' ? 15 : 12;
+      for (const p of geo.passes(sign.lat, sign.lon, maxD)) if (signApplies(sign, p, ints)) out.push({ sign, kind: sign.kind, s: p.s, lateral: p.dist, id: sign.id + '@' + Math.round(p.s), sources: [sign.origin] });
     }
     out.sort((a, b) => a.s - b.s);
+    // Misma señal vista por varias fuentes (< 20 m, mismo tipo): se fusiona y se anota quién la confirma.
     const dd = [];
-    for (const r of out) { const l = dd[dd.length - 1]; if (l && l.kind === r.kind && r.s - l.s < 20) continue; dd.push(r); }
+    for (const r of out) {
+      const l = dd[dd.length - 1];
+      if (l && l.kind === r.kind && r.s - l.s < 20) { if (!l.sources.includes(r.sign.origin)) l.sources.push(r.sign.origin); continue; }
+      dd.push(r);
+    }
     return dd;
+  }
+  // Señales de límite de velocidad (Mapillary): solo informativas; se anuncian al pasar.
+  function matchSpeedSigns(signs, geo) {
+    const out = [];
+    for (const sign of signs) {
+      if (sign.kind !== 'speed') continue;
+      for (const p of geo.passes(sign.lat, sign.lon, 15)) if (angleDiff(sign.aligned, p.bearing) >= 120) out.push({ sign, kmh: sign.kmh, s: p.s });
+    }
+    out.sort((a, b) => a.s - b.s);
+    return out.filter((r, i) => !(i && out[i - 1].kmh === r.kmh && r.s - out[i - 1].s < 40));
   }
 
   // OpenStreetMap (Overpass): señales STOP/Ceda y maxspeed.
@@ -321,6 +339,6 @@ out body geom;`;
     return { signs, speedSegments: speed };
   }
 
-  const api = { angleDiff, haversine, bearingLL, Geo, Tracker, Announcer, Evaluator, SpeedChecker, signApplies, matchSigns, overpassQuery, parseOverpass, parseMaxspeed, signKind, LABEL };
+  const api = { angleDiff, haversine, bearingLL, Geo, Tracker, Announcer, Evaluator, SpeedChecker, signApplies, matchSigns, matchSpeedSigns, overpassQuery, parseOverpass, parseMaxspeed, signKind, LABEL };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.A2 = api;
 })(typeof window !== 'undefined' ? window : globalThis);

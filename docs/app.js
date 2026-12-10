@@ -10,7 +10,7 @@ const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const fmtTime = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', ATTR = '© OpenStreetMap contributors';
 
-let ROUTES = [], route = null, geo = null, osm = null;
+let ROUTES = [], route = null, geo = null, osm = null, MLY = [];
 let userSigns = LS.get('userSigns', []), hidden = new Set(LS.get('hidden', []));
 const saveSigns = () => { LS.set('userSigns', userSigns); LS.set('hidden', [...hidden]); };
 
@@ -69,7 +69,7 @@ function signIcon(kind, dim) {
   return L.divIcon({ className: '', iconSize: [28, 28], iconAnchor: [14, 14],
     html: `<div class="${kind === 'stop' ? 'badge-stop' : 'badge-gw'}${dim ? ' dim' : ''}">${kind === 'stop' ? 'STOP' : ''}</div>` });
 }
-function allSigns() { return (osm ? osm.signs : []).concat(userSigns); }
+function allSigns() { return (osm ? osm.signs : []).concat(MLY.filter(s => s.kind !== 'speed'), userSigns); }
 function routeSigns() { return geo ? A2.matchSigns(allSigns(), hidden, geo) : []; }
 
 async function openRoute(id) {
@@ -100,10 +100,12 @@ function renderRoute() {
   });
   rs.forEach(r => L.marker([r.sign.lat, r.sign.lon], { icon: signIcon(r.kind, false) }).addTo(rLayer));
   const st = rs.filter(r => r.kind === 'stop').length, gw = rs.length - st;
-  $('signCount').innerHTML = `<b>${st} STOP · ${gw} Ceda el paso</b> se evaluarán en esta ruta`;
+  const spd = A2.matchSpeedSigns(MLY, geo);
+  $('signCount').innerHTML = `<b>${st} STOP · ${gw} Ceda el paso</b> se evaluarán en esta ruta<div class="sub">${spd.length} señales de límite de velocidad (Mapillary): se anuncian al pasar, no se usan para evaluar.</div>`;
+  spd.forEach(r => L.marker([r.sign.lat, r.sign.lon], { icon: L.divIcon({ className: '', iconSize: [26, 26], iconAnchor: [13, 13], html: `<div style="width:26px;height:26px;border-radius:50%;background:#fff;border:4px solid #d00;color:#000;font:800 10px sans-serif;display:flex;align-items:center;justify-content:center">${r.kmh}</div>` }) }).addTo(rLayer));
   $('osmStatus').textContent = osm ? `OpenStreetMap: ${osm.signs.length} señales en la zona · ${osm.speedSegments.length} tramos con límite · descargado ${new Date(osm.at).toLocaleString('es-ES')}` : 'Sin datos de OpenStreetMap todavía.';
   $('signList').innerHTML = rs.map((r, i) => `<div class="card sign"><div class="${r.kind === 'stop' ? 'badge-stop' : 'badge-gw'}">${r.kind === 'stop' ? 'STOP' : ''}</div>
-    <div style="flex:1" data-z="${i}">${A2.LABEL[r.kind]} · km ${(r.s / 1000).toFixed(2)}<div class="sub">${r.sign.origin === 'user' ? 'Añadida por ti' : 'OSM ' + esc(r.sign.id.slice(4))}</div></div>
+    <div style="flex:1" data-z="${i}">${A2.LABEL[r.kind]} · km ${(r.s / 1000).toFixed(2)}<div class="sub">${srcText(r)}</div></div>
     <button class="small" data-x="${esc(r.sign.id)}">${r.sign.origin === 'user' ? 'Borrar' : 'Ocultar'}</button></div>`).join('')
     + (hidden.size ? `<div class="card note">Ocultadas: ${hidden.size} <button class="small" id="btnUnhide">Restaurar todas</button></div>` : '');
   document.querySelectorAll('[data-z]').forEach(e => e.onclick = () => { const r = rs[+e.dataset.z]; rMap.setView([r.sign.lat, r.sign.lon], 18); window.scrollTo(0, 0); });
@@ -115,6 +117,12 @@ function renderRoute() {
   if ($('btnUnhide')) $('btnUnhide').onclick = () => { hidden.clear(); saveSigns(); renderRoute(); };
 }
 
+function srcText(r) {
+  const n = { osm: 'OpenStreetMap', mapillary: 'Mapillary', user: 'Añadida por ti' };
+  let t = (r.sources || [r.sign.origin]).map(o => n[o]).join(' + ');
+  if (r.sign.origin === 'mapillary') t += ` (foto ${r.sign.lastSeen.slice(0, 4)}${r.sign.lastSeen < '2023' ? ' · antigua, compruébala' : ''})`;
+  return t;
+}
 async function onMapClick(e) {
   if (!$('addMode').checked) return;
   const k = await modal('¿Qué señal hay aquí?<div class="note">Se aplicará en el sentido de circulación de la ruta en ese punto.</div>',
@@ -164,6 +172,7 @@ function startPractice(simulate) {
     tracker: new A2.Tracker(geo), announcer: new A2.Announcer(route.steps),
     evaluator: new A2.Evaluator(signs, { preWarn: $('preWarn').checked }),
     speed: new A2.SpeedChecker(osm ? osm.speedSegments : []),
+    speedSigns: A2.matchSpeedSigns(MLY, geo), speedIdx: 0, signLimit: null,
     t0: null, lastFix: null, announced25: false, gapPending: false, hiddenAt: null,
     report: { routeId: route.id, routeName: route.name, start: Date.now(), end: Date.now(), distanceDone: 0, signResults: [], speedEvents: [], offRouteCount: 0, gaps: 0, simulated: simulate, track: [] }
   };
@@ -224,7 +233,12 @@ function processFix(lat, lon, kmh, heading, acc, t) {
     if (ev.type === 'warn') say(ev.text);
     else { r.signResults.push(ev.result); feed(ev.result.message, ev.result.verdict); say(ev.result.message, ev.result.verdict === 'bad'); }
   }
-  const lim = S.speed.limit(s); $('dLim').textContent = lim ? `Límite OSM: ${lim}` : 'Límite: sin dato OSM';
+  while (S.speedSigns[S.speedIdx] && S.speedSigns[S.speedIdx].s < s + 15) {
+    const sp = S.speedSigns[S.speedIdx++];
+    if (!off && sp.s > s - 40) { S.signLimit = sp.kmh; say(`Señal de límite: ${sp.kmh} kilómetros por hora.`); }
+  }
+  const lim = S.speed.limit(s);
+  $('dLim').textContent = (lim ? `Límite OSM: ${lim}` : 'Límite: sin dato OSM') + (S.signLimit ? ` · última señal: ${S.signLimit}` : '');
   const se = S.speed.update(s, kmh, t);
   if (se) { r.speedEvents.push(se); feed(se.message, 'bad'); say(se.message, true); }
   if (!S.announced25 && t - S.t0 >= 25 * 60) { S.announced25 = true; say('Han pasado veinticinco minutos de práctica.'); }
@@ -323,5 +337,6 @@ $('btnGpx').onclick = () => {
 
 // ---------- Arranque ----------
 fetch('routes.json').then(r => r.json()).then(d => { ROUTES = d.routes; renderHome(); });
+fetch('mapillary.json').then(r => r.json()).then(d => { MLY = d.signs || []; }).catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
