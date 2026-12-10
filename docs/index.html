@@ -55,6 +55,7 @@
   <input type="file" id="fileImport" accept="application/json,.json" style="display:none">
   <h2>Practicar</h2>
   <label class="tg"><span>Avisar de las señales antes de llegar</span><input type="checkbox" id="preWarn" checked></label>
+  <button id="btnAudioTest" style="width:100%;margin-bottom:8px">🔊 Probar audio (intercomunicador)</button>
   <button class="pri" id="btnStart">▶︎ Empezar práctica con GPS</button>
   <div class="row" style="margin-top:8px">
     <button id="btnSim">Simular ruta</button>
@@ -75,7 +76,7 @@
   </div>
   <div id="dMap" class="map" style="height:230px;border-radius:0;margin:0"></div>
   <div class="feed" id="dFeed"></div>
-  <div style="padding:12px"><button class="danger" id="btnStop">Terminar práctica</button></div>
+  <div style="padding:12px"><button class="pri" id="btnAudioDrive" style="margin-bottom:10px">🔊 Probar audio / repetir indicación</button><button class="danger" id="btnStop">Terminar práctica</button></div>
 </section>
 
 <section id="results" class="view">

@@ -152,5 +152,19 @@ final class PracticeSession: ObservableObject {
         }
     }
 
+    /// Botón "Probar audio": confirma que la voz llega al intercomunicador y repite la indicación.
+    func testAudio() {
+        var t = "Prueba de audio."
+        if state == .running, tracker?.located == true, let next = announcer?.nextStep(after: tracker.s) {
+            t += " En \(Int(max(0, next.step.s - tracker.s) / 10) * 10) metros, " + next.step.text
+        } else if state == .running {
+            t += " Dirígete al inicio de la ruta."
+        } else {
+            t += " Si me oyes por el intercomunicador del casco, el sonido está bien configurado."
+        }
+        voice.configureSession()
+        voice.say(t, interrupt: true)
+    }
+
     func reset() { state = .idle; report = nil }
 }

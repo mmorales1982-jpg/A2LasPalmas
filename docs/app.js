@@ -256,6 +256,13 @@ function finish() {
   showResults(r);
 }
 $('btnStart').onclick = () => startPractice(false);
+$('btnAudioTest').onclick = () => Voice.say('Prueba de audio. Si me oyes por el intercomunicador del casco, el sonido está bien configurado.', true);
+$('btnAudioDrive').onclick = () => {
+  let t = 'Prueba de audio.';
+  if (S && S.tracker.located) { const nx = S.announcer.next(S.tracker.s); if (nx) t += ` En ${Math.max(0, Math.round((nx.step.s - S.tracker.s) / 10) * 10)} metros, ${nx.step.text}`; }
+  else if (S) t += ' Dirígete al inicio de la ruta.';
+  Voice.say(t, true);
+};
 $('btnSim').onclick = () => startPractice(true);
 $('btnStop').onclick = async () => { if (await modal('¿Terminar la práctica?', [['Terminar y ver resultados', true, 'danger'], ['Seguir', false]])) finish(); };
 

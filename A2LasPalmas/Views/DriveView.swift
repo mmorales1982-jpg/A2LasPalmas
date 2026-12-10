@@ -29,6 +29,10 @@ struct DriveView: View {
                     if let new { camera = .camera(MapCamera(centerCoordinate: new.coordinate, distance: 500)) }
                 }
                 feed
+                Button { session.testAudio() } label: {
+                    Label("Probar audio / repetir indicación", systemImage: "speaker.wave.2.fill").frame(maxWidth: .infinity).padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered).padding(.horizontal)
                 Button(role: .destructive) { confirmStop = true } label: {
                     Text("Terminar práctica").frame(maxWidth: .infinity).padding()
                 }

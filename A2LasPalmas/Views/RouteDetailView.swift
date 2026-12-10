@@ -106,6 +106,7 @@ struct RouteDetailView: View {
 
             Section("Practicar") {
                 Toggle("Avisar de las señales antes de llegar", isOn: $preWarnSigns)
+                Button { session.testAudio() } label: { Label("Probar audio (intercomunicador)", systemImage: "speaker.wave.2.fill") }
                 Button {
                     startPractice(simulate: false)
                 } label: { Label("Empezar práctica con GPS", systemImage: "play.circle.fill").font(.headline) }
