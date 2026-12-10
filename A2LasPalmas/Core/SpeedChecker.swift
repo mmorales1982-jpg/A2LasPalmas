@@ -33,7 +33,7 @@ final class SpeedChecker {
             if !reported, let since = overSince, time.timeIntervalSince(since) >= minSeconds {
                 reported = true
                 return SpeedEvent(s: s, limit: limit, maxKmh: maxOver, seconds: time.timeIntervalSince(since),
-                                  message: "Exceso de velocidad: \(Int(kmh.rounded())) en vía de \(Int(limit)).", date: time)
+                                  message: "Exceso de velocidad: \(Int(kmh.rounded())) kilómetros por hora en vía de \(Int(limit)).", date: time)
             }
         } else if kmh < limit {
             overSince = nil; reported = false; maxOver = 0

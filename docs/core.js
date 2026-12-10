@@ -177,7 +177,7 @@
       const m = isFinite(tr.mink) ? tr.mink : -1, mt = m >= 0 ? `${Math.round(m)} km/h` : 'sin dato';
       let verdict, msg;
       const base = { signId: tr.rs.sign.id, kind: tr.rs.kind, s: tr.rs.s, lat: tr.rs.sign.lat, lon: tr.rs.sign.lon, stops: tr.stops, minKmh: m, time: t };
-      if (gap || tr.gap) return Object.assign(base, { verdict: 'unknown', message: `${LABEL[tr.rs.kind]} no evaluado: se interrumpió el GPS (¿pantalla apagada?).` });
+      if (gap || tr.gap) return Object.assign(base, { verdict: 'unknown', message: `${LABEL[tr.rs.kind]} no evaluado: se interrumpió el GPS. Puede que se apagara la pantalla.` });
       if (tr.rs.kind === 'stop') {
         if (tr.stops === 0) { verdict = 'bad'; msg = `STOP no respetado. No has detenido la moto por completo. Velocidad mínima ${mt}.`; }
         else if (tr.stops === 1) { verdict = 'ok'; msg = 'STOP correcto. Una detención.'; }
@@ -207,7 +207,7 @@
         this.maxK = Math.max(this.maxK, kmh);
         if (!this.rep && t - this.since >= this.minSec) {
           this.rep = true;
-          return { s: v, limit: lim, maxKmh: this.maxK, time: t, message: `Exceso de velocidad: ${Math.round(kmh)} en vía de ${lim}.` };
+          return { s: v, limit: lim, maxKmh: this.maxK, time: t, message: `Exceso de velocidad: ${Math.round(kmh)} kilómetros por hora en vía de ${lim}.` };
         }
       } else if (kmh < lim) { this.since = null; this.rep = false; this.maxK = 0; }
       return null;
@@ -339,6 +339,26 @@ out body geom;`;
     return { signs, speedSegments: speed };
   }
 
-  const api = { angleDiff, haversine, bearingLL, Geo, Tracker, Announcer, Evaluator, SpeedChecker, signApplies, matchSigns, matchSpeedSigns, overpassQuery, parseOverpass, parseMaxspeed, signKind, LABEL };
+  // ---------- Frases grabadas ----------
+  // Divide cualquier texto hablado en piezas reutilizables (frases fijas y números con su unidad).
+  // La misma función se usa al generar los audios (pruebas/build_audio.js) y al reproducirlos.
+  function speechSegments(text) {
+    const t = String(text).replace(/km\/h/g, 'kilómetros por hora').replace(/\s+/g, ' ').trim();
+    const sentences = t.split(/(?<=[.!?])\s+/).flatMap(x => { const m = x.match(/^Y a continuación,\s*(.*)$/); return m ? ['Y a continuación', m[1]] : [x]; });
+    const out = [];
+    const clean = x => x.replace(/^[\s,.;:!?]+|[\s,.;:!?]+$/g, '').replace(/\s+/g, ' ');
+    for (const sen of sentences) {
+      const re = /(?<![\p{L}\d-])((?:[Ee]n )?)(\d+)( (?:metros|kilómetros por hora))?(?![\p{L}\d-])/gu; let last = 0, m;
+      while ((m = re.exec(sen))) {
+        const before = clean(sen.slice(last, m.index)); if (before) out.push(before.toLowerCase());
+        out.push(`${m[1].toLowerCase()}${m[2]}${m[3] || ''}`); last = m.index + m[0].length;
+      }
+      const rest = clean(sen.slice(last)); if (rest) out.push(rest.toLowerCase());
+    }
+    return out;
+  }
+  function clipName(key) { let h = 0x811c9dc5; for (const ch of key) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); }
+
+  const api = { speechSegments, clipName, angleDiff, haversine, bearingLL, Geo, Tracker, Announcer, Evaluator, SpeedChecker, signApplies, matchSigns, matchSpeedSigns, overpassQuery, parseOverpass, parseMaxspeed, signKind, LABEL };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.A2 = api;
 })(typeof window !== 'undefined' ? window : globalThis);

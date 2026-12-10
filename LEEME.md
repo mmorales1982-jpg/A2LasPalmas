@@ -101,3 +101,13 @@ de intercomunicador en el casco durante las clases.
 - STOP y Ceda de Mapillary se evalúan solo si están a ≤15 m de la ruta y su orientación indica que miran hacia el tráfico de la ruta. Muchas fotos son de 2018: la app las marca como «antigua, compruébala».
 - Los límites de velocidad de Mapillary solo se anuncian por voz al pasar; la evaluación de exceso de velocidad sigue usando OpenStreetMap.
 - Cobertura real en las rutas (comprobada): R1 0 STOP / 1 Ceda, R2 0 / 0, R3 2 / 3, R4 0 / 3. Recomendación: revisa el mapa de cada ruta y añade a mano las señales que falten en un recorrido de reconocimiento.
+
+## Voz de la web (frases grabadas)
+
+En iPhone la voz del sistema (`speechSynthesis`) no suena en la web añadida a la pantalla de inicio, aunque un sonido normal sí (comprobado por el usuario con el pitido de control). Por eso la web reproduce frases **grabadas** en `docs/audio/` con un único elemento `<audio>`:
+
+- Voz: Piper `es_ES-davefx-medium` (dataset con licencia CC0), generada sin conexión.
+- `A2.speechSegments(texto)` (en `core.js`) parte cualquier frase en piezas fijas y números con unidad; `A2.clipName` da el nombre del archivo. Se usa igual al generar y al reproducir.
+- Regenerar tras cambiar rutas o textos: `node pruebas/build_audio.js` y después `python pruebas/synth_audio.py es_ES-davefx-medium.onnx` (necesita `piper-tts` y `ffmpeg`).
+- La web descarga todas las frases al teléfono la primera vez (caché `a2lp-audio`) para que suenen sin cobertura.
+- La app nativa no cambia: usa la voz de iOS, que sí funciona en apps nativas.

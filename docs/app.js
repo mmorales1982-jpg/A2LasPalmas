@@ -42,48 +42,68 @@ function wavDataURI(seconds, freq, vol) {
   return 'data:audio/wav;base64,' + btoa(bin);
 }
 const Voice = {
-  ok: 'speechSynthesis' in window, unlocked: false, keep: null, log: [], lastStart: 0, pendingTimer: null,
-  unlock() { // llamar SIEMPRE dentro de un toque del usuario
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { this.note('audioSession: ' + e.message); }
-    try {
-      if (!this.keep) { this.keep = new Audio(wavDataURI(2, 0, 0)); this.keep.loop = true; this.keep.setAttribute('playsinline', ''); }
-      const p = this.keep.play(); if (p) p.catch(e => this.note('audio silencioso: ' + e.name));
-    } catch (e) { this.note('audio silencioso: ' + e.message); }
-    if (this.ok && !this.unlocked) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'es-ES'; speechSynthesis.speak(u); this.unlocked = true; }
+  // Reproduce frases GRABADAS (docs/audio, voz Piper) con un único <audio>. En iOS la voz del sistema
+  // (speechSynthesis) no suena en la web de pantalla de inicio, pero un <audio> sí (lo confirma el pitido).
+  gen: 0, el: null, silent: wavDataURI(2, 0, 0), queue: [], busy: false, avail: null, urls: new Map(), log: [], cached: 0,
+  async init() {
+    try { const d = await (await fetch('audio/index.json', { cache: 'no-cache' })).json(); this.avail = new Set(d.clips); } catch (e) { this.note('sin índice de audio: ' + e.message); this.avail = new Set(); }
+    this.download();
   },
-  release() { try { this.keep && this.keep.pause(); } catch {} },
+  async download() { // guarda todas las frases en el teléfono (una vez) para que suenen sin cobertura
+    if (!('caches' in window) || !this.avail) return;
+    const c = await caches.open('a2lp-audio'), names = [...this.avail]; let i = 0; this.cached = 0;
+    const work = async () => { while (i < names.length) { const n = names[i++], u = 'audio/' + n + '.mp3';
+      try { if (!(await c.match(u))) { const r = await fetch(u); if (r.ok) await c.put(u, r); } this.cached++; } catch (e) {} } };
+    await Promise.all([work(), work(), work(), work(), work(), work()]);
+    const el = document.getElementById('audioStatus'); if (el) el.textContent = this.status();
+  },
+  status() { return this.avail ? `Frases grabadas en el teléfono: ${this.cached}/${this.avail.size}` : 'Cargando frases…'; },
+  async url(name) {
+    if (this.urls.has(name)) return this.urls.get(name);
+    const u = 'audio/' + name + '.mp3';
+    try { if ('caches' in window) { const r = await caches.match(u); if (r) { const o = URL.createObjectURL(await r.blob()); this.urls.set(name, o); return o; } } } catch (e) {}
+    return u;
+  },
+  unlock() { // llamar SIEMPRE dentro de un toque del usuario
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+    if (!this.el) { this.el = new Audio(); this.el.setAttribute('playsinline', ''); this.el.preload = 'auto';
+      this.el.addEventListener('ended', () => this.next()); this.el.addEventListener('error', () => { this.note('error al reproducir'); this.next(); }); }
+    if (!this.busy) this.idle();
+  },
+  idle() { this.busy = false; const e = this.el; if (!e) return; e.loop = true; if (e.src !== this.silent) e.src = this.silent; const p = e.play(); if (p) p.catch(x => this.note('silencio: ' + x.name)); },
+  release() { this.queue = []; this.busy = false; try { this.el && this.el.pause(); } catch {} },
   note(t) { this.log.push(new Date().toLocaleTimeString() + ' ' + t); if (this.log.length > 12) this.log.shift(); },
   beep() { try { const a = new Audio(wavDataURI(0.35, 880, 0.6)); a.setAttribute('playsinline', ''); return a.play().then(() => 'sonó', e => 'bloqueado (' + e.name + ')'); } catch (e) { return Promise.resolve('error ' + e.message); } },
+  missing(text) { return A2.speechSegments(text).filter(k => !this.avail || !this.avail.has(A2.clipName(k))); },
   say(text, important = false, cb) {
-    if (!this.ok || !text) { cb && cb({ error: 'sin speechSynthesis' }); return; }
-    const go = () => {
-      const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0; u.volume = 1;
-      let started = false, failed = false;
-      u.onstart = () => { started = true; this.lastStart = Date.now(); cb && cb({ start: true }); };
-      u.onerror = e => { failed = true; this.note('error voz: ' + (e.error || '?')); cb && cb({ error: e.error || '?' }); };
-      try { speechSynthesis.resume(); } catch {}
-      speechSynthesis.speak(u);
-      setTimeout(() => { if (!started && !failed && !speechSynthesis.speaking) { this.note('la voz no arrancó; reintento'); try { speechSynthesis.cancel(); } catch {} setTimeout(() => speechSynthesis.speak(u), 150); } }, 2500);
-    };
-    if (important && (speechSynthesis.speaking || speechSynthesis.pending)) { speechSynthesis.cancel(); setTimeout(go, 150); }
-    else go();
+    if (!text) return;
+    const keys = A2.speechSegments(text);
+    const items = keys.map((k, i) => ({ k, name: A2.clipName(k), cb: i === 0 ? cb : null }));
+    if (important) { this.queue = []; }
+    else if (this.queue.length > 15) this.queue = this.queue.slice(-6); // no acumular avisos viejos
+    this.queue.push(...items);
+    if (important || !this.busy) this.next();
+  },
+  async next() {
+    const gen = ++this.gen; const it = this.queue.shift();
+    if (!it) { this.idle(); return; }
+    if (!this.el) { it.cb && it.cb({ error: 'audio no activado: pulsa un botón' }); this.queue = []; return; }
+    if (this.avail && !this.avail.has(it.name)) { this.note('falta frase: ' + it.k); it.cb && it.cb({ error: 'falta la frase «' + it.k + '»' }); this.next(); return; }
+    this.busy = true; const e = this.el; const src = await this.url(it.name); if (gen !== this.gen) return; e.loop = false; e.src = src;
+    const p = e.play();
+    if (p) p.then(() => it.cb && it.cb({ start: true }), x => { this.note('no se pudo reproducir: ' + x.name); it.cb && it.cb({ error: x.name }); this.next(); });
   }
 };
+Voice.init(); window.Voice = Voice;
 async function audioTest(text, out) {
   Voice.unlock();
-  const t0 = Date.now(); const lines = [];
+  const t0 = Date.now(), lines = [];
   const show = () => { if (out) out.innerHTML = lines.map(esc).join('<br>'); };
-  const vs = Voice.ok ? speechSynthesis.getVoices() : [];
-  lines.push('Voz del sistema: ' + (Voice.ok ? 'disponible' : 'NO disponible'));
-  lines.push(`Voces: ${vs.length} (español: ${vs.filter(v => (v.lang || '').startsWith('es')).length})`);
+  lines.push(Voice.status());
   lines.push('Sesión de audio: ' + (navigator.audioSession ? navigator.audioSession.type : 'no soportada en este navegador'));
   show();
-  Voice.say(text, true, r => { lines.push(r.start ? `✅ La voz empezó a hablar (${Date.now() - t0} ms)` : `❌ Error de voz: ${r.error}`); show(); });
-  setTimeout(async () => {
-    if (!lines.some(l => l.includes('voz empezó') || l.includes('Error de voz'))) lines.push('❌ La voz no ha arrancado en 4 s');
-    lines.push('Pitido de control: ' + await Voice.beep() + ' (si oyes el pitido pero no la voz, el problema es la voz del sistema)');
-    Voice.log.forEach(l => lines.push('· ' + l)); show();
-  }, 4000);
+  Voice.say(text, true, r => { lines.push(r.start ? `✅ La voz empezó a sonar (${Date.now() - t0} ms)` : `❌ ${r.error}`); show(); });
+  setTimeout(() => { if (!lines.some(l => l.startsWith('✅') || l.startsWith('❌'))) lines.push('❌ No ha empezado a sonar en 4 s'); Voice.log.forEach(l => lines.push('· ' + l)); show(); }, 4000);
 }
 
 // ---------- Pantalla encendida ----------
@@ -127,12 +147,13 @@ async function openRoute(id) {
     rLayer = L.layerGroup().addTo(rMap);
     rMap.on('click', onMapClick);
   }
-  setTimeout(() => { rMap.invalidateSize(); rMap.fitBounds(L.latLngBounds(route.coords)); }, 50);
+  setTimeout(() => { try { rMap.invalidateSize(); rMap.fitBounds(L.latLngBounds(route.coords)); } catch (e) {} }, 50);
   renderRoute();
   if (!osm) await loadOSM(false);
 }
 
 function renderRoute() {
+  $("audioStatus").textContent = Voice.status();
   rLayer.clearLayers();
   L.polyline(route.coords, { color: '#3b82f6', weight: 5 }).addTo(rLayer);
   L.circleMarker(route.coords[0], { radius: 8, color: '#fff', fillColor: '#22c55e', fillOpacity: 1 }).bindTooltip('Salida').addTo(rLayer);
@@ -225,7 +246,7 @@ function startPractice(simulate) {
   dLayer.clearLayers();
   L.polyline(route.coords, { color: '#3b82f6', weight: 6 }).addTo(dLayer);
   dDot = L.circleMarker(route.coords[0], { radius: 9, color: '#fff', weight: 3, fillColor: '#f97316', fillOpacity: 1 }).addTo(dLayer);
-  setTimeout(() => { dMap.invalidateSize(); dMap.setView(route.coords[0], 17); }, 50);
+  setTimeout(() => { try { dMap.invalidateSize(); dMap.setView(route.coords[0], 17); } catch (e) {} }, 50);
   $('dFeed').innerHTML = ''; $('offBanner').style.display = 'none';
   $('dInstr').textContent = route.steps[0].text;
   // La primera locución debe ir dentro del toque del usuario (requisito de iOS).
@@ -258,7 +279,7 @@ function processFix(lat, lon, kmh, heading, acc, t) {
   S.lastFix = { lat, lon, t };
   const r = S.report;
   r.track.push([+lat.toFixed(6), +lon.toFixed(6), Math.round(kmh * 10) / 10, Math.round(t)]);
-  dDot.setLatLng([lat, lon]); dMap.panTo([lat, lon], { animate: false });
+  try { dDot.setLatLng([lat, lon]); dMap.panTo([lat, lon], { animate: false }); } catch (e) {} // el mapa nunca debe frenar la evaluación
   $('dSpeed').textContent = Math.round(kmh);
   $('dAcc').textContent = `GPS ±${Math.round(acc)} m`; $('dAcc').className = acc > 20 ? 'v-bad' : '';
   $('dTime').textContent = fmtTime(t - S.t0);
@@ -318,7 +339,7 @@ $('btnStart').onclick = () => { Voice.unlock(); startPractice(false); };
 $('btnAudioTest').onclick = () => audioTest('Prueba de audio. Si me oyes por el intercomunicador del casco, el sonido está bien configurado.', $('audioDiag'));
 $('btnAudioDrive').onclick = () => {
   let t = 'Prueba de audio.';
-  if (S && S.tracker.located) { const nx = S.announcer.next(S.tracker.s); if (nx) t += ` En ${Math.max(0, Math.round((nx.step.s - S.tracker.s) / 10) * 10)} metros, ${nx.step.text}`; }
+  if (S && S.tracker.located) { const nx = S.announcer.next(S.tracker.s); if (nx) { const d = Math.max(0, nx.step.s - S.tracker.s), r = d >= 300 ? Math.round(d / 100) * 100 : Math.round(d / 50) * 50; t += r <= 5000 ? ` En ${r} metros, ${nx.step.text}` : ` ${nx.step.text}`; } }
   else if (S) t += ' Dirígete al inicio de la ruta.';
   Voice.unlock(); Voice.say(t, true);
 };
@@ -367,7 +388,7 @@ function showResults(r) {
   const pts = r.track.map(p => [p[0], p[1]]);
   setTimeout(() => {
     resMap.invalidateSize();
-    if (pts.length > 1) { L.polyline(pts, { color: '#a855f7', weight: 4 }).addTo(resLayer); resMap.fitBounds(L.latLngBounds(pts)); }
+    if (pts.length > 1) { L.polyline(pts, { color: '#a855f7', weight: 4 }).addTo(resLayer); try { resMap.fitBounds(L.latLngBounds(pts)); } catch (e) {} }
     const col = { ok: '#22c55e', warn: '#f59e0b', bad: '#ef4444', unknown: '#9aa6c0' };
     r.signResults.forEach(x => L.circleMarker([x.lat, x.lon], { radius: 8, color: '#fff', fillColor: col[x.verdict], fillOpacity: 1 }).bindPopup(esc(x.message)).addTo(resLayer));
   }, 50);
