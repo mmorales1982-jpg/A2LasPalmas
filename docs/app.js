@@ -27,20 +27,64 @@ function modal(text, buttons) {
 }
 
 // ---------- Voz ----------
+// iOS: la voz del sistema solo suena si (1) la primera locución nace de un toque del usuario,
+// (2) la sesión de audio de la página no es "ambient" (que obedece al interruptor de silencio).
+// Por eso: navigator.audioSession = 'playback' (Safari 17+) + un <audio> silencioso en bucle
+// que mantiene la sesión de reproducción, y nunca cancel() seguido de speak() en el mismo instante.
+function wavDataURI(seconds, freq, vol) {
+  const sr = 8000, n = Math.floor(sr * seconds), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const env = Math.min(1, i / 400, (n - i) / 400); v.setInt16(44 + i * 2, freq ? Math.sin(2 * Math.PI * freq * i / sr) * 32767 * vol * env : 0, true); }
+  let bin = ''; const u8 = new Uint8Array(buf); for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return 'data:audio/wav;base64,' + btoa(bin);
+}
 const Voice = {
-  voice: null,
-  init() {
-    const pick = () => { const vs = speechSynthesis.getVoices(); this.voice = vs.find(v => v.lang === 'es-ES') || vs.find(v => v.lang && v.lang.startsWith('es')) || null; };
-    pick(); if ('onvoiceschanged' in speechSynthesis) speechSynthesis.onvoiceschanged = pick;
+  ok: 'speechSynthesis' in window, unlocked: false, keep: null, log: [], lastStart: 0, pendingTimer: null,
+  unlock() { // llamar SIEMPRE dentro de un toque del usuario
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { this.note('audioSession: ' + e.message); }
+    try {
+      if (!this.keep) { this.keep = new Audio(wavDataURI(2, 0, 0)); this.keep.loop = true; this.keep.setAttribute('playsinline', ''); }
+      const p = this.keep.play(); if (p) p.catch(e => this.note('audio silencioso: ' + e.name));
+    } catch (e) { this.note('audio silencioso: ' + e.message); }
+    if (this.ok && !this.unlocked) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'es-ES'; speechSynthesis.speak(u); this.unlocked = true; }
   },
-  say(text, important = false) {
-    if (!('speechSynthesis' in window) || !text) return;
-    if (important) speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; if (this.voice) u.voice = this.voice; u.rate = 1.05;
-    speechSynthesis.speak(u);
+  release() { try { this.keep && this.keep.pause(); } catch {} },
+  note(t) { this.log.push(new Date().toLocaleTimeString() + ' ' + t); if (this.log.length > 12) this.log.shift(); },
+  beep() { try { const a = new Audio(wavDataURI(0.35, 880, 0.6)); a.setAttribute('playsinline', ''); return a.play().then(() => 'sonó', e => 'bloqueado (' + e.name + ')'); } catch (e) { return Promise.resolve('error ' + e.message); } },
+  say(text, important = false, cb) {
+    if (!this.ok || !text) { cb && cb({ error: 'sin speechSynthesis' }); return; }
+    const go = () => {
+      const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0; u.volume = 1;
+      let started = false, failed = false;
+      u.onstart = () => { started = true; this.lastStart = Date.now(); cb && cb({ start: true }); };
+      u.onerror = e => { failed = true; this.note('error voz: ' + (e.error || '?')); cb && cb({ error: e.error || '?' }); };
+      try { speechSynthesis.resume(); } catch {}
+      speechSynthesis.speak(u);
+      setTimeout(() => { if (!started && !failed && !speechSynthesis.speaking) { this.note('la voz no arrancó; reintento'); try { speechSynthesis.cancel(); } catch {} setTimeout(() => speechSynthesis.speak(u), 150); } }, 2500);
+    };
+    if (important && (speechSynthesis.speaking || speechSynthesis.pending)) { speechSynthesis.cancel(); setTimeout(go, 150); }
+    else go();
   }
 };
-Voice.init();
+async function audioTest(text, out) {
+  Voice.unlock();
+  const t0 = Date.now(); const lines = [];
+  const show = () => { if (out) out.innerHTML = lines.map(esc).join('<br>'); };
+  const vs = Voice.ok ? speechSynthesis.getVoices() : [];
+  lines.push('Voz del sistema: ' + (Voice.ok ? 'disponible' : 'NO disponible'));
+  lines.push(`Voces: ${vs.length} (español: ${vs.filter(v => (v.lang || '').startsWith('es')).length})`);
+  lines.push('Sesión de audio: ' + (navigator.audioSession ? navigator.audioSession.type : 'no soportada en este navegador'));
+  show();
+  Voice.say(text, true, r => { lines.push(r.start ? `✅ La voz empezó a hablar (${Date.now() - t0} ms)` : `❌ Error de voz: ${r.error}`); show(); });
+  setTimeout(async () => {
+    if (!lines.some(l => l.includes('voz empezó') || l.includes('Error de voz'))) lines.push('❌ La voz no ha arrancado en 4 s');
+    lines.push('Pitido de control: ' + await Voice.beep() + ' (si oyes el pitido pero no la voz, el problema es la voz del sistema)');
+    Voice.log.forEach(l => lines.push('· ' + l)); show();
+  }, 4000);
+}
 
 // ---------- Pantalla encendida ----------
 const Wake = {
@@ -260,6 +304,7 @@ function stopSources() {
   Wake.off();
 }
 function finish() {
+  setTimeout(() => Voice.release(), 8000);
   if (!S) return;
   stopSources();
   const r = S.report; r.end = Date.now(); S = null;
@@ -269,15 +314,15 @@ function finish() {
   LS.set('reports', reps);
   showResults(r);
 }
-$('btnStart').onclick = () => startPractice(false);
-$('btnAudioTest').onclick = () => Voice.say('Prueba de audio. Si me oyes por el intercomunicador del casco, el sonido está bien configurado.', true);
+$('btnStart').onclick = () => { Voice.unlock(); startPractice(false); };
+$('btnAudioTest').onclick = () => audioTest('Prueba de audio. Si me oyes por el intercomunicador del casco, el sonido está bien configurado.', $('audioDiag'));
 $('btnAudioDrive').onclick = () => {
   let t = 'Prueba de audio.';
   if (S && S.tracker.located) { const nx = S.announcer.next(S.tracker.s); if (nx) t += ` En ${Math.max(0, Math.round((nx.step.s - S.tracker.s) / 10) * 10)} metros, ${nx.step.text}`; }
   else if (S) t += ' Dirígete al inicio de la ruta.';
-  Voice.say(t, true);
+  Voice.unlock(); Voice.say(t, true);
 };
-$('btnSim').onclick = () => startPractice(true);
+$('btnSim').onclick = () => { Voice.unlock(); startPractice(true); };
 $('btnStop').onclick = async () => { if (await modal('¿Terminar la práctica?', [['Terminar y ver resultados', true, 'danger'], ['Seguir', false]])) finish(); };
 
 // ---------- Simulador (para probar en casa) ----------
