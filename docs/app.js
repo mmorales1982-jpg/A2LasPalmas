@@ -26,6 +26,7 @@ function modal(text, buttons) {
   });
 }
 
+const VERSION = '2026-12-10 · voz grabada v2';
 // ---------- Voz ----------
 // iOS: la voz del sistema solo suena si (1) la primera locución nace de un toque del usuario,
 // (2) la sesión de audio de la página no es "ambient" (que obedece al interruptor de silencio).
@@ -44,7 +45,7 @@ function wavDataURI(seconds, freq, vol) {
 const Voice = {
   // Reproduce frases GRABADAS (docs/audio, voz Piper) con un único <audio>. En iOS la voz del sistema
   // (speechSynthesis) no suena en la web de pantalla de inicio, pero un <audio> sí (lo confirma el pitido).
-  gen: 0, el: null, silent: wavDataURI(2, 0, 0), queue: [], busy: false, avail: null, urls: new Map(), log: [], cached: 0,
+  el: null, silent: wavDataURI(2, 0, 0), queue: [], busy: false, avail: null, urls: new Map(), log: [], cached: 0,
   async init() {
     try { const d = await (await fetch('audio/index.json', { cache: 'no-cache' })).json(); this.avail = new Set(d.clips); } catch (e) { this.note('sin índice de audio: ' + e.message); this.avail = new Set(); }
     this.download();
@@ -53,17 +54,13 @@ const Voice = {
     if (!('caches' in window) || !this.avail) return;
     const c = await caches.open('a2lp-audio'), names = [...this.avail]; let i = 0; this.cached = 0;
     const work = async () => { while (i < names.length) { const n = names[i++], u = 'audio/' + n + '.mp3';
-      try { if (!(await c.match(u))) { const r = await fetch(u); if (r.ok) await c.put(u, r); } this.cached++; } catch (e) {} } };
+      try { let r = await c.match(u); if (!r) { const n2 = await fetch(u); if (n2.ok) { await c.put(u, n2.clone()); r = n2; } }
+        if (r) { if (!this.urls.has(n)) this.urls.set(n, URL.createObjectURL(await r.blob())); this.cached++; } } catch (e) {} } };
     await Promise.all([work(), work(), work(), work(), work(), work()]);
     const el = document.getElementById('audioStatus'); if (el) el.textContent = this.status();
   },
   status() { return this.avail ? `Frases grabadas en el teléfono: ${this.cached}/${this.avail.size}` : 'Cargando frases…'; },
-  async url(name) {
-    if (this.urls.has(name)) return this.urls.get(name);
-    const u = 'audio/' + name + '.mp3';
-    try { if ('caches' in window) { const r = await caches.match(u); if (r) { const o = URL.createObjectURL(await r.blob()); this.urls.set(name, o); return o; } } } catch (e) {}
-    return u;
-  },
+  url(name) { return this.urls.get(name) || 'audio/' + name + '.mp3'; }, // síncrono: el play() no debe esperar
   unlock() { // llamar SIEMPRE dentro de un toque del usuario
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
     if (!this.el) { this.el = new Audio(); this.el.setAttribute('playsinline', ''); this.el.preload = 'auto';
@@ -84,22 +81,23 @@ const Voice = {
     this.queue.push(...items);
     if (important || !this.busy) this.next();
   },
-  async next() {
-    const gen = ++this.gen; const it = this.queue.shift();
+  next() {
+    const it = this.queue.shift();
     if (!it) { this.idle(); return; }
     if (!this.el) { it.cb && it.cb({ error: 'audio no activado: pulsa un botón' }); this.queue = []; return; }
     if (this.avail && !this.avail.has(it.name)) { this.note('falta frase: ' + it.k); it.cb && it.cb({ error: 'falta la frase «' + it.k + '»' }); this.next(); return; }
-    this.busy = true; const e = this.el; const src = await this.url(it.name); if (gen !== this.gen) return; e.loop = false; e.src = src;
+    this.busy = true; const e = this.el; e.loop = false; e.src = this.url(it.name);
     const p = e.play();
     if (p) p.then(() => it.cb && it.cb({ start: true }), x => { this.note('no se pudo reproducir: ' + x.name); it.cb && it.cb({ error: x.name }); this.next(); });
   }
 };
 Voice.init(); window.Voice = Voice;
+document.getElementById('ver').textContent = 'Versión ' + VERSION;
 async function audioTest(text, out) {
   Voice.unlock();
   const t0 = Date.now(), lines = [];
   const show = () => { if (out) out.innerHTML = lines.map(esc).join('<br>'); };
-  lines.push(Voice.status());
+  lines.push('Versión de la web: ' + VERSION); lines.push(Voice.status());
   lines.push('Sesión de audio: ' + (navigator.audioSession ? navigator.audioSession.type : 'no soportada en este navegador'));
   show();
   Voice.say(text, true, r => { lines.push(r.start ? `✅ La voz empezó a sonar (${Date.now() - t0} ms)` : `❌ ${r.error}`); show(); });
@@ -255,7 +253,10 @@ function startPractice(simulate) {
   if (simulate) startSim(signs, +$('simSpeed').value);
   else {
     if (!('geolocation' in navigator)) { alert('Este navegador no ofrece GPS.'); return; }
-    watchId = navigator.geolocation.watchPosition(onPos, err => feed('GPS: ' + err.message, 'bad'), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    watchId = navigator.geolocation.watchPosition(onPos, err => {
+      if (err.code === 1) { feed('GPS bloqueado. iPhone: Ajustes › Privacidad y seguridad › Localización (activada) › Sitios web de Safari › «Al usar la app» y «Ubicación exacta». Después, en Safari: botón aA › Ajustes del sitio web › Ubicación › Permitir. Vuelve a empezar la práctica.', 'bad'); say('El GPS está bloqueado. Revisa los permisos de localización.', true); }
+      else feed('GPS: ' + err.message, 'bad');
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   }
 }
 

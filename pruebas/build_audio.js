@@ -13,7 +13,7 @@ texts.push('Seguimiento reanudado. Se ha perdido un tramo: no dejes que la panta
   'Han pasado veinticinco minutos de práctica.',
   'Práctica terminada. Señales correctas: 1. Con error: 1. Excesos de velocidad: 1. Salidas de ruta: 1.',
   'Prueba de audio. Si me oyes por el intercomunicador del casco, el sonido está bien configurado.',
-  'Prueba de audio. Dirígete al inicio de la ruta.', 'Señal de límite: 40 kilómetros por hora.',
+  'Prueba de audio. Dirígete al inicio de la ruta.', 'El GPS está bloqueado. Revisa los permisos de localización.', 'Señal de límite: 40 kilómetros por hora.',
   'Exceso de velocidad: 67 kilómetros por hora en vía de 50.',
   'STOP no respetado. No has detenido la moto por completo. Velocidad mínima 7 km/h.',
   'STOP no respetado. No has detenido la moto por completo. Velocidad mínima sin dato.',
